@@ -44,9 +44,9 @@ Returns avoidance and recovery maneuvers
 
 7. Limitations
 
-* Avoidance is heuristic-based (not fully optimized)
-* No real satellite data integration
-* Simplified maneuver model
+1) manual testing
+2) no real data
+3) Avoidance works but is not tested on large data sets
 
 8. Future Improvements
 
