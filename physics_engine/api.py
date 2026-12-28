@@ -6,8 +6,8 @@ import threading
 import time
 
 from physics_engine.collisions import detect_f_collisions, group_warnings_by_sat
-from physics_engine.avoidance import compute_avoidance_maneuver
-from physics_engine.objects import StateVector, Satellite, Debris
+from physics_engine.avoidance import compute_avoidance_maneuver, get_rtn_frame, propagate_to_time
+from physics_engine.objects import StateVector, SpaceObject, Satellite, Debris
 
 from physics_engine.main import create_test_system
 from physics_engine.physics import propagate
@@ -97,7 +97,7 @@ def build_objects(data: SimulationInput):
     return satellites, debris
 
 
-def classify_direction(direction):
+def classify_direction(direction, state):
 
     labels = [
         "Radial (R)",
@@ -105,15 +105,15 @@ def classify_direction(direction):
         "Normal (N)"
     ]
 
-    idx = int(np.argmax(np.abs(direction)))
+    #these are the satellite's own directions, they turn as it flies around the earth
+    frame = get_rtn_frame(state.r, state.v)
+
+    idx = int(np.argmax([abs(np.dot(direction, axis)) for axis in frame]))
 
     return labels[idx]
 
 
-def decompose_delta_v(delta_v):
-
-    if delta_v is None:
-        return None
+def decompose_delta_v(delta_v, state):
 
     dv = np.array(delta_v, dtype=float)
 
@@ -142,8 +142,35 @@ def decompose_delta_v(delta_v):
         "direction_unit": direction.tolist(),
 
         "dominant_direction":
-            classify_direction(direction)
+            classify_direction(direction, state)
     }
+
+
+def describe_burns(sat, burns):
+
+    #which way a burn points depends on where the satellite is at that moment,
+    #so we fly a copy of it through all the burns
+    flown = SpaceObject(sat.id, StateVector(sat.state.r, sat.state.v))
+    now = 0
+    described = []
+
+    for t, burn in burns:
+
+        propagate_to_time(flown, t - now)
+        now = t
+
+        described.append({
+
+            "delta_v":
+                decompose_delta_v(burn, flown.state),
+
+            "execution_time_sec":
+                float(t)
+        })
+
+        flown.state.v = flown.state.v + burn
+
+    return described
 
 
 
@@ -270,34 +297,22 @@ def avoid(data: SimulationInput):
             "error": str(e)
         }
 
+    dodge, *way_back = describe_burns(
+        sat,
+        [(t_m, delta_v)] + recovery
+    )
+
     return {
 
         "satellite_id": int(sat_id),
 
         "avoidance_maneuver": {
 
-            "delta_v":
-                decompose_delta_v(delta_v),
-
-            "execution_time_sec":
-                float(t_m)
-                if t_m is not None else None,
+            **dodge,
 
             "closest_approach_after_km":
                 float(miss)
-                if miss is not None else None
         },
 
-        "recovery_maneuvers": [
-
-            {
-                "delta_v":
-                    decompose_delta_v(burn),
-
-                "execution_time_sec":
-                    float(t)
-            }
-
-            for t, burn in recovery
-        ]
+        "recovery_maneuvers": way_back
     }
