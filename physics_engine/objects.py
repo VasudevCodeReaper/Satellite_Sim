@@ -41,6 +41,9 @@ class Satellite(SpaceObject):
         #propagate() moves it along together with the real state
         self.nominal = StateVector(self.state.r,self.state.v)
 
+        #planned burns that bring it back there, as (time, delta_v)
+        self.recovery = []
+
     def apply_delta_v(self,delta_v,current_time,isp = 300.0,g0 = 9.80665):
         """
         instantaneous burn delta_V

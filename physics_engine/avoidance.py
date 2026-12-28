@@ -14,7 +14,14 @@ cooldown = 600
 #cooldown, so the thruster is ready again before the next alarm can come
 look_ahead = 3600 + cooldown
 
-#burn sizes to try in km/s, the thruster can not give more than 15 m/s at once
+#the longest way back we look at (sec), a bit more than one lap in low orbit.
+#taking longer than that saves almost no fuel
+longest_recovery = 6000
+
+#the thruster can not give more than 15 m/s at once, we stay just below that (km/s)
+max_burn = 0.0148
+
+#burn sizes to try for a dodge (km/s)
 burn_sizes = [0.0001,0.0002,0.0005,0.001,0.002,0.003,0.005,0.007,0.01,0.014]
 
 #we will propagate to that time
@@ -43,21 +50,104 @@ def get_rtn_frame(r,v):
         n_hat=n/np.linalg.norm(n)
     return r_hat,t_hat,n_hat
 
-def compute_recovery_maneuver(sat):
-    delta_r = sat.state.r - sat.nominal.r
-    delta_v = sat.state.v - sat.nominal.v
+def find_recovery_trips(sat,dt = 10):
+    """
+    for every possible arrival time, finds the two burns that bring the satellite back to its
+    nominal orbit: one now to head back, and one on arrival to settle in. with a single burn
+    it could only cross the nominal orbit, and would leave it again on the other side
+    """
+    #we fly the nominal orbit, the satellite, and three copies of it that get a tiny push
+    #along x, y and z. the copies show how far a burn moves the point of arrival
+    push = 1e-6
+    table = StateVector(
+        [sat.nominal.r] + 4*[sat.state.r],
+        [sat.nominal.v,sat.state.v] + [sat.state.v + push*axis for axis in np.eye(3)]
+    )
+    trips = []
 
-    k_r = 0.0001
-    k_v = 0.1
+    for t in range(dt,longest_recovery + dt,dt):
+        rk4_step(table,dt)
+        if t<cooldown:
+            continue
 
-    recovery_dv = -k_r*delta_r - k_v*delta_v
+        moves_r = (table.r[2:] - table.r[1]).T/push
+        moves_v = (table.v[2:] - table.v[1]).T/push
+        first = np.linalg.solve(moves_r,table.r[0] - table.r[1])
+        second = table.v[0] - (table.v[1] + moves_v@first)
 
-    max_dv = 0.015
-    dv_mag = np.linalg.norm(recovery_dv)
-    if dv_mag>max_dv:
-        recovery_dv = recovery_dv/dv_mag*max_dv
-    
-    return recovery_dv
+        sizes = [np.linalg.norm(first),np.linalg.norm(second)]
+        trips.append({
+            "time": t,"first": first,"moves_r": moves_r,
+            "fuel": sum(sizes),"biggest": max(sizes)
+        })
+    return trips
+
+def aim_recovery(sat,trip,dt = 10):
+    """
+    flies a trip for real and corrects its first burn, until it arrives within 1 cm
+    returns first burn, second burn, and the state of the nominal orbit on arrival,
+    or None if the corrected burns turn out to be too much for the thruster
+    """
+    first = trip["first"]
+    for _ in range(5):
+        table = StateVector([sat.nominal.r,sat.state.r],[sat.nominal.v,sat.state.v + first])
+        for _ in range(trip["time"]//dt):
+            rk4_step(table,dt)
+        miss = table.r[0] - table.r[1]
+        if np.linalg.norm(miss)<1e-5:
+            second = table.v[0] - table.v[1]
+            if max(np.linalg.norm(first),np.linalg.norm(second))>max_burn:
+                return None
+            return first,second,StateVector(table.r[0],table.v[0])
+        first = first + np.linalg.solve(trip["moves_r"],miss)
+    return None
+
+def recovery_is_safe(sat,first,home,t,debris):
+    #the whole trip must be safe, and the nominal orbit after it too
+    on_trip = SpaceObject(sat.id,StateVector(sat.state.r,sat.state.v + first))
+    if detect_f_collisions({sat.id: on_trip},debris,horizon = t):
+        return False
+    at_home = SpaceObject(sat.id,home)
+    return not detect_f_collisions({sat.id: at_home},debris_at_time(debris,t),horizon = look_ahead)
+
+def compute_recovery_maneuvers(sat,debris,more_burns = 2):
+    """
+    plans the burns that bring the satellite back to its nominal orbit
+    returns a list of (sec from now, burn), empty if there is no safe way back
+    """
+    trips = find_recovery_trips(sat)
+
+    #we keep the cheapest trip of every 10 minutes, in case the best one is not safe
+    best = {}
+    for trip in trips:
+        part = trip["time"]//600
+        if trip["biggest"]<=max_burn and (part not in best or trip["fuel"]<best[part]["fuel"]):
+            best[part] = trip
+
+    blocked = False
+    for trip in sorted(best.values(),key = lambda trip: trip["fuel"]):
+        aimed = aim_recovery(sat,trip)
+        if aimed is None:
+            continue
+        first,second,home = aimed
+        if recovery_is_safe(sat,first,home,trip["time"],debris):
+            return [(0,first),(trip["time"],second)]
+        blocked = True
+
+    if blocked or more_burns==0:
+        return []
+
+    #too far off for two burns, so the thruster gives all it has now, and as soon as it is
+    #ready again we plan the rest from there
+    first = min(trips,key = lambda trip: trip["biggest"])["first"]
+    first = first*min(1,max_burn/np.linalg.norm(first))
+    later = deepcopy(sat)
+    later.state.v = later.state.v + first
+    if detect_f_collisions({sat.id: later},debris,horizon = cooldown):
+        return []
+    propagate_to_time(later,cooldown)
+    rest = compute_recovery_maneuvers(later,debris_at_time(debris,cooldown),more_burns - 1)
+    return [(0,first)] + [(cooldown + t,burn) for t,burn in rest] if rest else []
 
 def find_smallest_safe_burn(sat,debris):
     r_hat,t_hat,n_hat = get_rtn_frame(sat.state.r,sat.state.v)
@@ -87,12 +177,13 @@ def find_smallest_safe_burn(sat,debris):
 
 def compute_avoidance_maneuver(sat, debris, threats):
     """
-    plans a burn to make right now, and a second one to go back to the nominal orbit
-    returns burn, its time, recovery burn, its time, closest pass (km) after the burn
-    the recovery is None if going back would lead into another collision
+    plans a burn to make right now, and the burns that bring the satellite back to its
+    nominal orbit afterwards
+    returns burn, its time, list of (time, burn) for the way back, closest pass (km) after
+    the first burn. the list is empty if there is no safe way back
     """
     if not threats:
-        return None,None,None,None,None
+        return None,None,[],None
 
     delta_v = find_smallest_safe_burn(sat,debris)
 
@@ -106,15 +197,10 @@ def compute_avoidance_maneuver(sat, debris, threats):
 
     #going back has to wait until the danger has passed and the thruster is ready again
     last_tca = max(threat[2] for threat in threats)
-    recovery_time = max(last_tca + 500,cooldown + 200)
+    wait = max(last_tca + 500,cooldown + 200)
+    wait = int(np.ceil(wait/10)*10) #we fly in steps of 10 sec
 
-    propagate_to_time(plan,recovery_time)
-    recovery_dv = compute_recovery_maneuver(plan)
+    propagate_to_time(plan,wait)
+    recovery = compute_recovery_maneuvers(plan,debris_at_time(debris,wait))
 
-    #going back must be safe too
-    plan.state.v = plan.state.v + recovery_dv
-    later = debris_at_time(debris,recovery_time)
-    if detect_f_collisions({plan.id: plan},later,horizon = look_ahead):
-        recovery_dv,recovery_time = None,None
-
-    return delta_v,0.0,recovery_dv,recovery_time,miss
+    return delta_v,0.0,[(wait + t,burn) for t,burn in recovery],miss

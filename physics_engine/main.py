@@ -29,23 +29,13 @@ def run_simulation():
     satellites, debris = create_test_system()
 
     dt = 5
-    steps = 300
+    steps = 180
     current_time = 0
 
+    #one step is a minute. the alarm sees an hour ahead, so one look per minute is enough
     for step in range(steps):
 
         print(f"\n=== STEP {step} | TIME {current_time} ===")
-
-
-        for sat in satellites.values():
-            if hasattr(sat, "recovery_pending") and sat.recovery_pending:
-                if current_time >= sat.recovery_time:
-                    try:
-                        sat.apply_delta_v(sat.recovery_dv, current_time)
-                        print(f"Recovery executed for Sat {sat.id}")
-                        sat.recovery_pending = False
-                    except Exception as e:
-                        print("Recovery failed:", e)
 
         sat = satellites[1]
         deb = debris[101]
@@ -57,6 +47,9 @@ def run_simulation():
             break
 
         print(f"Distance: {dist:.4f} km")
+
+        off_course = np.linalg.norm(sat.state.r - sat.nominal.r)
+        print(f"Off the nominal orbit: {off_course:.4f} km")
 
         try:
             warnings = detect_f_collisions(satellites, debris)
@@ -85,7 +78,7 @@ def run_simulation():
 
                 print(f"\n→ Computing avoidance for Sat {sat_id}")
 
-                delta_v, t_m, recovery_dv, t_rec, miss = compute_avoidance_maneuver(
+                delta_v, t_m, recovery, miss = compute_avoidance_maneuver(
                     sat, debris, threats
                 )
 
@@ -104,13 +97,15 @@ def run_simulation():
                         continue
 
                     #a new dodge always replaces the old recovery plan
-                    sat.recovery_pending = recovery_dv is not None
+                    sat.recovery = [(current_time + t, burn) for t, burn in recovery]
 
-                    if sat.recovery_pending:
-                        sat.recovery_time = current_time + t_rec
-                        sat.recovery_dv = recovery_dv
-
-                        print(f"Recovery scheduled at t={sat.recovery_time}")
+                    for t, burn in sat.recovery:
+                        print(
+                            f"Recovery burn planned at t={t} | "
+                            f"size={np.linalg.norm(burn)*1000:.2f} m/s"
+                        )
+                    if not sat.recovery:
+                        print("No safe way back to the nominal orbit")
 
                 else:
                     print("No safe maneuver found")
@@ -118,13 +113,29 @@ def run_simulation():
         else:
             print("No collisions detected")
 
-        for s in satellites.values():
-            propagate(s, dt)
+        for _ in range(60//dt):
 
-        for d in debris.values():
-            propagate(d, dt)
+            #recovery burns have to be on time, so we look for them every 5 sec
+            for s in satellites.values():
+                if s.recovery and current_time >= s.recovery[0][0]:
+                    _, burn = s.recovery.pop(0)
+                    try:
+                        s.apply_delta_v(burn, current_time)
+                        print(f"Recovery burn done for Sat {s.id} at t={current_time}")
+                        if not s.recovery:
+                            print(f"Sat {s.id} is back on its nominal orbit")
+                    except Exception as e:
+                        print("Recovery failed:", e)
+                        #the next burn only makes sense after this one
+                        s.recovery = []
 
-        current_time += dt
+            for s in satellites.values():
+                propagate(s, dt)
+
+            for d in debris.values():
+                propagate(d, dt)
+
+            current_time += dt
 
 if __name__ == "__main__":
     run_simulation()

@@ -257,7 +257,7 @@ def avoid(data: SimulationInput):
 
     try:
 
-        delta_v, t_m, recovery_dv, t_rec, miss = \
+        delta_v, t_m, recovery, miss = \
             compute_avoidance_maneuver(
                 sat,
                 debris,
@@ -288,13 +288,16 @@ def avoid(data: SimulationInput):
                 if miss is not None else None
         },
 
-        "recovery_maneuver": {
+        "recovery_maneuvers": [
 
-            "delta_v":
-                decompose_delta_v(recovery_dv),
+            {
+                "delta_v":
+                    decompose_delta_v(burn),
 
-            "execution_time_sec":
-                float(t_rec)
-                if t_rec is not None else None
-        }
+                "execution_time_sec":
+                    float(t)
+            }
+
+            for t, burn in recovery
+        ]
     }
