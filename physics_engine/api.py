@@ -5,7 +5,7 @@ import numpy as np
 import threading
 import time
 
-from physics_engine.collisions import detect_f_collisions
+from physics_engine.collisions import detect_f_collisions, group_warnings_by_sat
 from physics_engine.avoidance import compute_avoidance_maneuver
 from physics_engine.objects import StateVector, Satellite, Debris
 
@@ -257,12 +257,11 @@ def avoid(data: SimulationInput):
 
     try:
 
-        delta_v, t_m, recovery_dv, t_rec = \
+        delta_v, t_m, recovery_dv, t_rec, miss = \
             compute_avoidance_maneuver(
                 sat,
-                satellites,
                 debris,
-                warnings
+                group_warnings_by_sat(warnings)[sat_id]
             )
 
     except Exception as e:
@@ -282,7 +281,11 @@ def avoid(data: SimulationInput):
 
             "execution_time_sec":
                 float(t_m)
-                if t_m is not None else None
+                if t_m is not None else None,
+
+            "closest_approach_after_km":
+                float(miss)
+                if miss is not None else None
         },
 
         "recovery_maneuver": {

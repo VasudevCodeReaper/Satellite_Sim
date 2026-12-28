@@ -1,19 +1,21 @@
-from physics_engine.collisions import group_warnings_by_sat, detect_f_collisions
+from copy import deepcopy
+from physics_engine.collisions import detect_f_collisions, predict_closest_approach, d_crit
 import numpy as np
-from physics_engine.physics import propagate
+from physics_engine.objects import StateVector, SpaceObject
+from physics_engine.physics import propagate, rk4_step
 
-#state recovery and storage
+#a dodge has to get clear with some room to spare
+d_safe = 2*d_crit
 
-def backup(obj):
-    saved = [obj.state.r.copy(), obj.state.v.copy()]
-    if hasattr(obj,"nominal"):
-        saved += [obj.nominal.r.copy(), obj.nominal.v.copy()]
-    return saved
+#sec the thruster needs between two burns
+cooldown = 600
 
-def restore(obj,backup):
-    obj.state.r, obj.state.v = backup[:2]
-    if hasattr(obj,"nominal"):
-        obj.nominal.r, obj.nominal.v = backup[2:]
+#every burn is checked this far ahead (sec): the hour the alarm can see, plus the
+#cooldown, so the thruster is ready again before the next alarm can come
+look_ahead = 3600 + cooldown
+
+#burn sizes to try in km/s, the thruster can not give more than 15 m/s at once
+burn_sizes = [0.0001,0.0002,0.0005,0.001,0.002,0.003,0.005,0.007,0.01,0.014]
 
 #we will propagate to that time
 
@@ -22,10 +24,14 @@ def propagate_to_time(obj,t,dt = 10):
     for _ in range(steps):
         propagate(obj,dt)
 
-#helper to apply temp thrust
-def apply_temp_delta_v(obj, delta_v):
-    #a new array on purpose: += would also change the backup we restore from
-    obj.state.v = obj.state.v + delta_v
+#the same for all debris at once, on copies, so the real objects never move
+def debris_at_time(debris,t,dt = 10):
+    debs = list(debris.values())
+    table = StateVector([deb.state.r for deb in debs],[deb.state.v for deb in debs])
+    for _ in range(int(t//dt)):
+        rk4_step(table,dt)
+    return {deb.id: SpaceObject(deb.id,StateVector(r,v)) for deb,r,v in zip(debs,table.r,table.v)}
+
 # to generate per dir
 def get_rtn_frame(r,v):
     r_hat = r/np.linalg.norm(r)
@@ -53,104 +59,62 @@ def compute_recovery_maneuver(sat):
     
     return recovery_dv
 
-def compute_avoidance_maneuver(sat, satellites, debris,threats):
-
-    if not threats:
-        return None,None,None,None
-
-    primary = threats[0]
-    tca = primary[2]
-    #we will take a buffer time here for eg = 300
-    buffer = 300
-    t_m = max(tca-buffer,0)
-
-    #we will backup state
-    sat_backups_initial = {s.id: backup(s) for s in satellites.values()}
-    deb_backups_initial = {d.id: backup(d) for d in debris.values()}
-    
-    # we will propagate all objects
-    for s in satellites.values():
-        propagate_to_time(s,t_m)
-    for d in debris.values():
-        propagate_to_time(d,t_m)
-    
-    #we will generate a direaction
+def find_smallest_safe_burn(sat,debris):
     r_hat,t_hat,n_hat = get_rtn_frame(sat.state.r,sat.state.v)
     directions = [
         t_hat,-t_hat, #best
         r_hat,-r_hat, #in between
-        n_hat         #worst
+        n_hat,-n_hat  #worst
     ]
-    best_solution = None
-    best_dv_mag = float("inf")
-    #now core heart of the loop that's epsilon
-    eps_list = [0.001,0.003,0.005,0.01]
+    burns = [size*direction for size in burn_sizes for direction in directions]
 
-    sim_time = min(86400,tca+2000)
-    steps = int(sim_time//10)
+    #every burn gets its own trial satellite, so one look ahead tests them all, right
+    #through the moment of the crash and against all debris
+    trials = {
+        i: SpaceObject(i,StateVector(sat.state.r,sat.state.v + burn))
+        for i,burn in enumerate(burns)
+    }
+    too_close = {}
+    for i,_,min_d,_ in detect_f_collisions(trials,debris,limit = d_safe,horizon = look_ahead):
+        too_close[i] = min(min_d,too_close.get(i,min_d))
 
-    for direction in directions:
-        for eps in eps_list:
-            direction = direction/np.linalg.norm(direction)
-            delta_v = eps*direction
-            # backup everything before going forward
-            sat_backups = {s.id: backup(s) for s in satellites.values()}
-            deb_backups = {d.id: backup(d) for d in debris.values()}
+    for i,burn in enumerate(burns):
+        if i not in too_close:
+            return burn
 
-            #apply temp delta_v
-            apply_temp_delta_v(sat, delta_v)
+    #too late to get fully clear, so we get as far away as we can
+    return burns[max(too_close,key = too_close.get)]
 
-            #simulate forward
-            for _ in range(steps):
-                for s in satellites.values():
-                    propagate(s,10)
-            
-                for d in debris.values():
-                    propagate(d,10)
+def compute_avoidance_maneuver(sat, debris, threats):
+    """
+    plans a burn to make right now, and a second one to go back to the nominal orbit
+    returns burn, its time, recovery burn, its time, closest pass (km) after the burn
+    the recovery is None if going back would lead into another collision
+    """
+    if not threats:
+        return None,None,None,None,None
 
-            warnings = detect_f_collisions({sat.id:sat},debris)
+    delta_v = find_smallest_safe_burn(sat,debris)
 
-            #we will check the safety of the maneuver
+    #we will fly the plan on a copy, so the real satellite never moves
+    plan = deepcopy(sat)
+    plan.state.v = plan.state.v + delta_v
+    miss = min(
+        predict_closest_approach(plan,debris[threat[0]],steps = look_ahead)[0]
+        for threat in threats
+    )
 
-            safe = len(warnings) == 0
-            #restore full system
-            for s in satellites.values():
-                restore(s,sat_backups[s.id])
-            for d in debris.values():
-                restore(d,deb_backups[d.id])
+    #going back has to wait until the danger has passed and the thruster is ready again
+    last_tca = max(threat[2] for threat in threats)
+    recovery_time = max(last_tca + 500,cooldown + 200)
 
-            dv_mag = np.linalg.norm(delta_v)
+    propagate_to_time(plan,recovery_time)
+    recovery_dv = compute_recovery_maneuver(plan)
 
-            if safe:
-                if dv_mag<best_dv_mag:
-                    best_dv_mag = dv_mag
-                    best_solution = (delta_v.copy(),t_m)       
-        
-    
-    for s in satellites.values():
-        restore(s, sat_backups_initial[s.id])
+    #going back must be safe too
+    plan.state.v = plan.state.v + recovery_dv
+    later = debris_at_time(debris,recovery_time)
+    if detect_f_collisions({plan.id: plan},later,horizon = look_ahead):
+        recovery_dv,recovery_time = None,None
 
-    for d in debris.values():
-        restore(d, deb_backups_initial[d.id])
-    
-    if best_solution:
-        delta_v,t_m = best_solution
-
-        #estimate recovery time
-        cooldown = 600
-        recovery_time = t_m+cooldown+200
-
-        #propagate temp to recovery time, with the avoidance burn included,
-        #because that burn is what we have to recover from
-        propagate_to_time(sat,t_m)
-        apply_temp_delta_v(sat,delta_v)
-        propagate_to_time(sat,recovery_time-t_m)
-        recovery_dv = compute_recovery_maneuver(sat)
-
-        #restore again
-        for sat_obj in satellites.values():
-            restore(sat_obj,sat_backups_initial[sat_obj.id])
-
-        return delta_v,t_m,recovery_dv,recovery_time
-    
-    return None,None,None,None
+    return delta_v,0.0,recovery_dv,recovery_time,miss

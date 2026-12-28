@@ -85,12 +85,16 @@ def run_simulation():
 
                 print(f"\n→ Computing avoidance for Sat {sat_id}")
 
-                delta_v, t_m, recovery_dv, t_rec = compute_avoidance_maneuver(
-                    sat, satellites, debris, threats
+                delta_v, t_m, recovery_dv, t_rec, miss = compute_avoidance_maneuver(
+                    sat, debris, threats
                 )
 
                 if delta_v is not None:
-                    print(f"Avoidance dv={delta_v}")
+                    print(
+                        f"Avoidance dv={delta_v} | "
+                        f"size={np.linalg.norm(delta_v)*1000:.1f} m/s | "
+                        f"closest pass after it={miss:.4f} km"
+                    )
 
                     try:
                         sat.apply_delta_v(delta_v, current_time)
@@ -99,8 +103,10 @@ def run_simulation():
                         #no burn was made, so there is nothing new to recover from
                         continue
 
-                    if recovery_dv is not None:
-                        sat.recovery_pending = True
+                    #a new dodge always replaces the old recovery plan
+                    sat.recovery_pending = recovery_dv is not None
+
+                    if sat.recovery_pending:
                         sat.recovery_time = current_time + t_rec
                         sat.recovery_dv = recovery_dv
 

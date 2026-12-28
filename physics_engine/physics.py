@@ -9,12 +9,12 @@ RE = 6378.137  # km
 
 def j2_acceleration(r):
     """
-    r: position vector (km)
+    r: position vector (km), or a table with one position per row
     returns J2 perturbation acceleration (km/s^2)
     """
     r = np.array(r, dtype=float)
-    x, y, z = r
-    r_norm = np.linalg.norm(r)
+    x, y, z = r.T
+    r_norm = np.linalg.norm(r,axis = -1)
 
     factor = (3/2) * J2 * MU * (RE**2) / (r_norm**5)
 
@@ -24,14 +24,14 @@ def j2_acceleration(r):
     ay = factor * y * (5*zx_ratio - 1)
     az = factor * z * (5*zx_ratio - 3)
 
-    return np.array([ax, ay, az])
+    return np.array([ax, ay, az]).T
 
 def gravity_acceleration(r):
     """
-    r : position vector
+    r : position vector, or a table with one position per row
     returns acceleration (km/s^2)
     """
-    norm_r = np.linalg.norm(r)
+    norm_r = np.linalg.norm(r,axis = -1,keepdims = True)
     return -MU*r/(norm_r**3)
 
 def total_acceleration(r):
