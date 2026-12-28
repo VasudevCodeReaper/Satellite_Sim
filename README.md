@@ -1,11 +1,13 @@
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/img/still.webp">
-  <img src="docs/img/film.webp" width="100%" alt="A satellite gets a collision warning, fires its thruster, lets the debris pass 331 m away, and flies back to its planned position.">
-</picture>
+<a href="https://vasudevcodereaper.github.io/Satellite_Sim/">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/VasudevCodeReaper/Satellite_Sim/main/docs/img/still.webp">
+    <img src="docs/img/film.webp" width="100%" alt="A satellite gets a collision warning, fires its thruster, lets the debris pass 331 m away, and flies back to its planned position.">
+  </picture>
+</a>
 
 # Satellite_Sim
 
-A physics engine that sees a collision in orbit coming, dodges it with the smallest burn that works, and brings the satellite back home. Written in Python, with a 3D visualizer and an API.
+A physics engine that sees a collision in orbit coming, dodges it with the smallest burn that works, and brings the satellite back home. Written in Python, with a 3D visualizer and an API. **[Watch it in 3D](https://vasudevcodereaper.github.io/Satellite_Sim/)**
 
 ## Run it
 
@@ -18,13 +20,15 @@ python -m physics_engine.main
 
 This flies the encounter from the film above. After 95 simulated minutes the satellite is back on its planned orbit.
 
-## Watch it in 3D
+## Plan your own encounter
+
+The [3D page](https://vasudevcodereaper.github.io/Satellite_Sim/) plays five recorded encounters. Drag to turn, scroll to zoom. It only draws; every position comes from the engine. With the engine running, it can also plan new ones:
 
 ```bash
 python -m uvicorn physics_engine.api:app
 ```
 
-Then open http://127.0.0.1:8000/view. There are five recorded encounters, and **Make your own** plans a new one while you wait: pick the angle, the warning time and the height. Drag to turn, scroll to zoom. The page only draws; every position comes from the engine.
+Open http://127.0.0.1:8000/view and press **Make your own**: pick the angle, the warning time and the height.
 
 <p>
   <img src="docs/img/crossing.webp" width="32.8%" alt="Two orbits cross at a right angle. The debris goes through the planned position, 310 m from the satellite.">
