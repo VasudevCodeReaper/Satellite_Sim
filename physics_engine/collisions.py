@@ -1,25 +1,32 @@
 import numpy as np
 from scipy.spatial import cKDTree
-from physics_engine.physics import propagate
+from physics_engine.physics import rk4_step
+from physics_engine.objects import StateVector
 d_crit = 0.12
 def predict_closest_approach(sat,deb,dt = 1,steps = 3600):
     min_dist = float("inf")
     time_of_min = 0
 
-    sat_state = sat.state.r.copy(), sat.state.v.copy()
-    deb_state = deb.state.r.copy(), deb.state.v.copy()
+    #we will look ahead on copies, so the real objects never move
+    sat_state = StateVector(sat.state.r,sat.state.v)
+    deb_state = StateVector(deb.state.r,deb.state.v)
 
     for step in range(steps):
-        d = np.linalg.norm(sat.state.r - deb.state.r)
+        rel_r = deb_state.r - sat_state.r
+        rel_v = deb_state.v - sat_state.v
+
+        #at up to 15 km/s two objects can meet and separate between two steps,
+        #so we find the closest point inside the step, not only at its start.
+        #over one step the relative motion is almost a straight line
+        tau = -np.dot(rel_r,rel_v)/(np.dot(rel_v,rel_v) + 1e-12)
+        tau = min(max(tau,0.0),dt)
+        d = np.linalg.norm(rel_r + tau*rel_v)
 
         if d<min_dist:
             min_dist = d
-            time_of_min = step*dt
-        propagate(sat,dt)
-        propagate(deb,dt)
-
-    sat.state.r, sat.state.v = sat_state
-    deb.state.r, deb.state.v = deb_state
+            time_of_min = step*dt + tau
+        rk4_step(sat_state,dt)
+        rk4_step(deb_state,dt)
 
     return min_dist, time_of_min 
 

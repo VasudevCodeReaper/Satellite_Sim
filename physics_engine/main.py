@@ -73,8 +73,8 @@ def run_simulation():
                 print(
                     f"Sat {w[0]} vs Deb {w[1]} | "
                     f"min_d={w[2]:.4f} km | "
-                    f"TCA={w[3]} sec | "
-                    f"Collision at t={collision_time} sec"
+                    f"TCA={w[3]:.1f} sec | "
+                    f"Collision at t={collision_time:.1f} sec"
                 )
 
             grouped = group_warnings_by_sat(warnings)
@@ -96,6 +96,8 @@ def run_simulation():
                         sat.apply_delta_v(delta_v, current_time)
                     except Exception as e:
                         print("Avoidance failed:", e)
+                        #no burn was made, so there is nothing new to recover from
+                        continue
 
                     if recovery_dv is not None:
                         sat.recovery_pending = True

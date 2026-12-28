@@ -37,9 +37,9 @@ class Satellite(SpaceObject):
         """
         self.lbt = -np.inf
 
-        #Nonimal orbit state we added it much later after writing avoidance
-        self.nominal_r = self.state.r.copy()
-        self.nominal_v = self.state.v.copy()
+        #Nominal orbit state: where the satellite would be without any burns.
+        #propagate() moves it along together with the real state
+        self.nominal = StateVector(self.state.r,self.state.v)
 
     def apply_delta_v(self,delta_v,current_time,isp = 300.0,g0 = 9.80665):
         """

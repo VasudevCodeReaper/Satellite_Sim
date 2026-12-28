@@ -83,3 +83,7 @@ def propagate(obj, dt):
     dt : timestamp
     """
     rk4_step(obj.state,dt)
+
+    #a satellite also has a nominal orbit, and that moves on with time too
+    if hasattr(obj,"nominal"):
+        rk4_step(obj.nominal,dt)

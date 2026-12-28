@@ -5,10 +5,15 @@ from physics_engine.physics import propagate
 #state recovery and storage
 
 def backup(obj):
-    return obj.state.r.copy(), obj.state.v.copy()
+    saved = [obj.state.r.copy(), obj.state.v.copy()]
+    if hasattr(obj,"nominal"):
+        saved += [obj.nominal.r.copy(), obj.nominal.v.copy()]
+    return saved
 
 def restore(obj,backup):
-    obj.state.r, obj.state.v = backup
+    obj.state.r, obj.state.v = backup[:2]
+    if hasattr(obj,"nominal"):
+        obj.nominal.r, obj.nominal.v = backup[2:]
 
 #we will propagate to that time
 
@@ -19,7 +24,8 @@ def propagate_to_time(obj,t,dt = 10):
 
 #helper to apply temp thrust
 def apply_temp_delta_v(obj, delta_v):
-    obj.state.v+=delta_v
+    #a new array on purpose: += would also change the backup we restore from
+    obj.state.v = obj.state.v + delta_v
 # to generate per dir
 def get_rtn_frame(r,v):
     r_hat = r/np.linalg.norm(r)
@@ -32,8 +38,8 @@ def get_rtn_frame(r,v):
     return r_hat,t_hat,n_hat
 
 def compute_recovery_maneuver(sat):
-    delta_r = sat.state.r - sat.nominal_r
-    delta_v = sat.state.v - sat.nominal_r
+    delta_r = sat.state.r - sat.nominal.r
+    delta_v = sat.state.v - sat.nominal.v
 
     k_r = 0.0001
     k_v = 0.1
@@ -134,8 +140,11 @@ def compute_avoidance_maneuver(sat, satellites, debris,threats):
         cooldown = 600
         recovery_time = t_m+cooldown+200
 
-        #propagate temp to recovery time
-        propagate_to_time(sat,recovery_time)
+        #propagate temp to recovery time, with the avoidance burn included,
+        #because that burn is what we have to recover from
+        propagate_to_time(sat,t_m)
+        apply_temp_delta_v(sat,delta_v)
+        propagate_to_time(sat,recovery_time-t_m)
         recovery_dv = compute_recovery_maneuver(sat)
 
         #restore again
