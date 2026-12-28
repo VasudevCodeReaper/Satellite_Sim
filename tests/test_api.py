@@ -1,10 +1,15 @@
 """The API needs fastapi. Without it these tests are skipped."""
+import json
+import mimetypes
+
 import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
 
-from physics_engine.api import SimulationInput, avoid, decompose_delta_v
+from fastapi.encoders import jsonable_encoder
+
+from physics_engine.api import SimulationInput, avoid, decompose_delta_v, replay
 from physics_engine.avoidance import propagate_to_time
 from physics_engine.objects import StateVector
 from test_collision_and_recovery import crossing
@@ -45,3 +50,13 @@ def test_avoid_names_every_burn_where_it_happens():
         parts = [abs(delta_v @ axis)/np.linalg.norm(axis) for axis in (r, v, np.cross(r, v))]
         assert burn["delta_v"]["dominant_direction"] == NAMES[np.argmax(parts)]
         sat.apply_delta_v(delta_v, when)
+
+
+def test_replay_can_be_sent_to_the_page():
+    run = replay(angle=45, warning=10, height=700)
+    names = [event["what"] for event in run["events"]]
+    assert names[0] == "alarm" and names[-1] == "home"
+    assert json.loads(json.dumps(jsonable_encoder(run)))["debris"]["101"]
+
+    #browsers only run a .js file if the server says that it is one
+    assert mimetypes.guess_type("app.js")[0] == "text/javascript"

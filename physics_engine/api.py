@@ -1,6 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from pathlib import Path
 from typing import List
+import mimetypes
 import numpy as np
 import threading
 import time
@@ -11,6 +14,7 @@ from physics_engine.objects import StateVector, SpaceObject, Satellite, Debris
 
 from physics_engine.main import create_test_system
 from physics_engine.physics import propagate
+from physics_engine.replay import make_encounter, record
 
 
 app = FastAPI(
@@ -316,3 +320,26 @@ def avoid(data: SimulationInput):
 
         "recovery_maneuvers": way_back
     }
+
+
+@app.get("/replay")
+def replay(
+    angle: float = Query(60, ge=5, le=175, description="angle between the two orbits (degrees)"),
+    warning: float = Query(20, ge=0.15, le=58, description="how long before the crash we notice it (minutes)"),
+    height: float = Query(600, ge=300, le=2000, description="height of the crash (km)")
+):
+    """Sets up a collision course, dodges it and flies home. This is what the visualizer shows."""
+
+    try:
+
+        return record(*make_encounter(angle, 60*warning, height))
+
+    except ValueError as error:
+
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+#the visualizer. windows does not always know what a .js file is, and then browsers refuse to run it
+mimetypes.add_type("text/javascript", ".js")
+
+app.mount("/view", StaticFiles(directory=Path(__file__).parent.parent/"docs", html=True), name="view")
